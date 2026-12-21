@@ -34,6 +34,7 @@ impl<'a> StyledNode<'a> {
     pub fn display(&self) -> Display {
         match self.value("display") {
             Some(Value::Keyword(s)) if s == "block" => Display::Block,
+            Some(Value::Keyword(s)) if s == "inline" => Display::Inline,
             Some(Value::Keyword(s)) if s == "none" => Display::None,
             _ => match &self.node.node_type {
                 NodeType::Element(el)
@@ -207,11 +208,14 @@ mod tests {
 
     #[test]
     fn inherits_color_but_not_background_and_resolves_display() {
-        let dom = parse_html(r#"<div class="box"><span>text</span><p class="hide">x</p></div>"#);
+        let dom = parse_html(
+            r#"<div class="box"><span>text</span><p class="hide">x</p><div class="inl">i</div></div>"#,
+        );
         let sheet = parse_css(
             r#"
             .box { color: #112233; background-color: #ffffff; }
             .hide { display: none; }
+            .inl { display: inline; }
             "#,
         );
         let styled = style_tree(&dom, &sheet);
@@ -224,5 +228,6 @@ mod tests {
         );
         assert!(span.color_or("background-color", None).is_none());
         assert_eq!(styled.children[1].display(), Display::None);
+        assert_eq!(styled.children[2].display(), Display::Inline);
     }
 }

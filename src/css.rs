@@ -150,14 +150,19 @@ impl CssParser {
                 self.consume_char();
             } else {
                 // Skip malformed prelude up to next block boundary or EOF.
+                let mut opened_block = false;
                 while let Some(c) = self.peek() {
                     self.consume_char();
-                    if c == '{' || c == '}' {
+                    if c == '{' {
+                        opened_block = true;
+                        break;
+                    }
+                    if c == '}' {
                         break;
                     }
                 }
-                if self.eof() {
-                    break;
+                if !opened_block {
+                    continue;
                 }
             }
             let declarations = self.parse_declarations();
@@ -271,6 +276,11 @@ impl CssParser {
                 if c == ';' || c == '}' {
                     break;
                 }
+                if self.chars.get(self.pos..self.pos + 2) == Some(&['/', '*']) {
+                    self.skip_ws_and_comments();
+                    raw_val.push(' ');
+                    continue;
+                }
                 raw_val.push(c);
                 self.pos += 1;
             }
@@ -286,8 +296,41 @@ impl CssParser {
     }
 }
 
+fn split_css_tokens(raw: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut paren_depth = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '(' => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+                paren_depth += 1;
+            }
+            ')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+            }
+            c if c.is_whitespace() && paren_depth == 0 => {
+                if let Some(s) = start.take() {
+                    tokens.push(&raw[s..idx]);
+                }
+            }
+            _ => {
+                if start.is_none() {
+                    start = Some(idx);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        tokens.push(&raw[s..]);
+    }
+    tokens
+}
+
 fn expand_shorthand(prop: &str, raw: &str, out: &mut Vec<Declaration>) {
-    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    let tokens = split_css_tokens(raw);
     match prop {
         "margin" | "padding" if (1..=4).contains(&tokens.len()) => {
             let vals: Vec<Value> = tokens.iter().map(|t| parse_single_value(t)).collect();
@@ -558,9 +601,29 @@ mod tests {
         );
         assert!(parse_color("rgb(999, 0, 0)").is_none());
 
-        let messy = parse_css("@@@ { bad; } #ok { width: 50px; broken_no_colon; }");
+        let messy = parse_css(
+            "div } @@@ { bad; } #ok { width: /* inline comment */ 50px; border: 2px solid rgba(0, 0, 255, 0.5); broken_no_colon; }",
+        );
         assert_eq!(messy.rules.len(), 1);
-        assert_eq!(messy.rules[0].declarations.len(), 1);
-        assert_eq!(messy.rules[0].declarations[0].name, "width");
+        let decls = &messy.rules[0].declarations;
+        assert_eq!(
+            decls
+                .iter()
+                .find(|d| d.name == "width")
+                .map(|d| d.value.clone()),
+            Some(Value::Length(50.0, Unit::Px))
+        );
+        assert_eq!(
+            decls
+                .iter()
+                .find(|d| d.name == "border-color")
+                .map(|d| d.value.clone()),
+            Some(Value::ColorValue(Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 128
+            }))
+        );
     }
 }

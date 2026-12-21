@@ -1,3 +1,7 @@
+use std::fs;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use rs_browser_engine::css::parse_css;
 use rs_browser_engine::html::parse_html;
 use rs_browser_engine::layout::{layout_tree, Dimensions, Rect};
@@ -104,4 +108,29 @@ fn universal_selector_rgba_borders_and_malformed_markup_render_safely() {
     // Interior pixel blends 50% blue over white -> high blue, mid red/green.
     let inside = canvas.pixels[3 * 120 + 3];
     assert!(inside.b > inside.r && inside.r > 100);
+}
+
+#[test]
+fn cli_binary_renders_ascii_and_writes_ppm_file() {
+    let bin = env!("CARGO_BIN_EXE_rs-browser-engine");
+
+    let ascii_out = Command::new(bin).output().unwrap();
+    assert!(ascii_out.status.success());
+    assert!(!String::from_utf8(ascii_out.stdout)
+        .unwrap()
+        .trim()
+        .is_empty());
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let ppm_path =
+        std::env::temp_dir().join(format!("rs_browser_cli_{}_{nanos}.ppm", std::process::id()));
+    let file_out = Command::new(bin).arg(&ppm_path).output().unwrap();
+    assert!(file_out.status.success());
+    let bytes = fs::read(&ppm_path).unwrap();
+    let _ = fs::remove_file(&ppm_path);
+    assert!(bytes.starts_with(b"P6\n360 120\n255\n"));
+    assert_eq!(bytes.len(), "P6\n360 120\n255\n".len() + 360 * 120 * 3);
 }

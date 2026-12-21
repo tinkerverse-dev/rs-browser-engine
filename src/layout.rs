@@ -413,4 +413,24 @@ mod tests {
         let anon = &layout.children[1];
         assert!((anon.dimensions.content.y - 30.0).abs() < 0.01);
     }
+
+    #[test]
+    fn collapses_negative_and_mixed_vertical_margins() {
+        // Two negative margins (-10, -20) collapse to the most negative (-20).
+        let dom = parse_html(r#"<div id="p"><div id="a"></div><div id="b"></div></div>"#);
+        let neg_sheet = parse_css(
+            "#p { width: 200px; } #a { height: 40px; margin-bottom: -10px; } #b { height: 20px; margin-top: -20px; }",
+        );
+        let neg_styled = style_tree(&dom, &neg_sheet);
+        let neg_layout = layout_tree(&neg_styled, viewport(200.0, 200.0)).unwrap();
+        assert!((neg_layout.children[1].dimensions.content.y - 20.0).abs() < 0.01);
+
+        // Mixed margins (+30, -10) combine algebraically to +20.
+        let mix_sheet = parse_css(
+            "#p { width: 200px; } #a { height: 40px; margin-bottom: 30px; } #b { height: 20px; margin-top: -10px; }",
+        );
+        let mix_styled = style_tree(&dom, &mix_sheet);
+        let mix_layout = layout_tree(&mix_styled, viewport(200.0, 200.0)).unwrap();
+        assert!((mix_layout.children[1].dimensions.content.y - 60.0).abs() < 0.01);
+    }
 }
