@@ -180,3 +180,49 @@ fn matches_simple(elem: &ElementData, sel: &SimpleSelector) -> bool {
         .iter()
         .all(|c| elem_classes.contains(c.as_str()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{style_tree, Display};
+    use crate::css::parse_css;
+    use crate::html::parse_html;
+
+    #[test]
+    fn cascades_universal_tag_class_id_and_source_order() {
+        let dom = parse_html(r#"<div id="a" class="x"><span class="y">hi</span></div>"#);
+        let sheet = parse_css(
+            r#"
+            * { color: black; margin: 1px; }
+            span { color: red; }
+            span { color: blue; }
+            #a span.y { color: green; }
+            "#,
+        );
+        let styled = style_tree(&dom, &sheet);
+        assert_eq!(styled.value("margin-top").unwrap().to_px(), 1.0);
+        let span = &styled.children[0];
+        let c = span.color_or("color", None).unwrap();
+        assert_eq!((c.r, c.g, c.b), (22, 163, 74));
+    }
+
+    #[test]
+    fn inherits_color_but_not_background_and_resolves_display() {
+        let dom = parse_html(r#"<div class="box"><span>text</span><p class="hide">x</p></div>"#);
+        let sheet = parse_css(
+            r#"
+            .box { color: #112233; background-color: #ffffff; }
+            .hide { display: none; }
+            "#,
+        );
+        let styled = style_tree(&dom, &sheet);
+        assert_eq!(styled.display(), Display::Block);
+        let span = &styled.children[0];
+        assert_eq!(span.display(), Display::Inline);
+        assert_eq!(
+            span.color_or("color", None).map(|c| (c.r, c.g, c.b)),
+            Some((0x11, 0x22, 0x33))
+        );
+        assert!(span.color_or("background-color", None).is_none());
+        assert_eq!(styled.children[1].display(), Display::None);
+    }
+}

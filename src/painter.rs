@@ -117,6 +117,23 @@ fn render_borders(list: &mut Vec<DisplayCommand>, b: &LayoutBox<'_>) {
     }
 }
 
+fn blend_pixel(dst: Color, src: Color) -> Color {
+    if src.a == 255 {
+        return src;
+    }
+    if src.a == 0 {
+        return dst;
+    }
+    let a = u32::from(src.a);
+    let inv = 255 - a;
+    Color {
+        r: ((u32::from(src.r) * a + u32::from(dst.r) * inv) / 255) as u8,
+        g: ((u32::from(src.g) * a + u32::from(dst.g) * inv) / 255) as u8,
+        b: ((u32::from(src.b) * a + u32::from(dst.b) * inv) / 255) as u8,
+        a: 255,
+    }
+}
+
 pub struct Canvas {
     pub width: usize,
     pub height: usize,
@@ -161,7 +178,8 @@ impl Canvas {
         for y in y0..y1 {
             let row = y * self.width;
             for x in x0..x1 {
-                self.pixels[row + x] = col;
+                let dst = self.pixels[row + x];
+                self.pixels[row + x] = blend_pixel(dst, col);
             }
         }
     }
@@ -183,7 +201,8 @@ impl Canvas {
                                     && (px as usize) < self.width
                                     && (py as usize) < self.height
                                 {
-                                    self.pixels[(py as usize) * self.width + (px as usize)] = color;
+                                    let idx = (py as usize) * self.width + (px as usize);
+                                    self.pixels[idx] = blend_pixel(self.pixels[idx], color);
                                 }
                             }
                         }
@@ -233,7 +252,7 @@ impl Canvas {
     }
 }
 
-/// 5x7 bitmap font glyphs covering ASCII printable characters.
+/// 5x7 bitmap font glyphs covering ASCII uppercase letters, digits, and common punctuation.
 pub fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
         'A' => [
@@ -263,14 +282,29 @@ pub fn glyph_5x7(ch: char) -> [u8; 7] {
         'I' => [
             0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
         ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
         'L' => [
             0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
         ],
         'N' => [
             0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
         ],
         'O' => [
             0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
         ],
         'R' => [
             0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
@@ -281,15 +315,161 @@ pub fn glyph_5x7(ch: char) -> [u8; 7] {
         'T' => [
             0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
         ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
         'W' => [
             0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
         ],
-        '0'..='9' => [
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
             0b01110, 0b10011, 0b10101, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        '!' => [
+            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        ':' => [
+            0b00000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00100, 0b00000,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
         ],
         ' ' => [0; 7],
         _ => [
             0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100,
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{glyph_5x7, Canvas, DisplayCommand};
+    use crate::css::Color;
+    use crate::layout::Rect;
+
+    #[test]
+    fn handles_zero_dimension_canvas_and_out_of_bounds_clipping() {
+        let mut empty = Canvas::new(0, 0);
+        empty.paint(&[DisplayCommand::SolidColor(
+            Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            Rect {
+                x: -5.0,
+                y: -5.0,
+                width: 20.0,
+                height: 20.0,
+            },
+        )]);
+        assert_eq!(empty.to_ppm_p6(), b"P6\n0 0\n255\n");
+        assert_eq!(empty.to_ascii(0, 0), "");
+
+        let mut c = Canvas::new(10, 10);
+        c.paint(&[
+            DisplayCommand::SolidColor(
+                Color {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                Rect {
+                    x: -4.0,
+                    y: -4.0,
+                    width: 6.0,
+                    height: 6.0,
+                },
+            ),
+            DisplayCommand::DrawText {
+                text: "XYZ123".to_string(),
+                x: -3.0,
+                y: 8.0,
+                color: Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                scale: 1,
+            },
+        ]);
+        assert_eq!(
+            c.pixels[0],
+            Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }
+        );
+        let header = "P6\n10 10\n255\n";
+        assert_eq!(c.to_ppm_p6().len(), header.len() + 10 * 10 * 3);
+    }
+
+    #[test]
+    fn blends_translucent_rgba_over_white_canvas_and_distinct_glyphs() {
+        let mut c = Canvas::new(4, 4);
+        c.paint(&[DisplayCommand::SolidColor(
+            Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 128,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 4.0,
+                height: 4.0,
+            },
+        )]);
+        // Half-opaque black over white (255) yields mid-gray (~127).
+        assert!((i32::from(c.pixels[0].r) - 127).abs() <= 1);
+        assert_ne!(glyph_5x7('0'), glyph_5x7('1'));
+        assert_eq!(glyph_5x7('a'), glyph_5x7('A'));
     }
 }

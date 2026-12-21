@@ -101,3 +101,43 @@ impl Node {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ElementData, Node};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn element_data_splits_classes_and_reads_id() {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("id".to_string(), "hero".to_string());
+        attrs.insert("class".to_string(), "  card   featured  card ".to_string());
+        let el = ElementData {
+            tag_name: "div".to_string(),
+            attributes: attrs,
+        };
+        assert_eq!(el.id(), Some("hero"));
+        assert_eq!(el.classes(), BTreeSet::from(["card", "featured"]));
+    }
+
+    #[test]
+    fn dom_queries_traverse_nested_tree_and_concat_text() {
+        let leaf = Node::elem(
+            "span",
+            BTreeMap::from([("class".to_string(), "tag".to_string())]),
+            vec![Node::text("world")],
+        );
+        let root = Node::elem(
+            "div",
+            BTreeMap::from([("id".to_string(), "root".to_string())]),
+            vec![Node::text("hello "), leaf],
+        );
+
+        assert_eq!(root.text_content(), "hello world");
+        assert!(root.get_element_by_id("root").is_some());
+        assert!(root.get_element_by_id("missing").is_none());
+        assert_eq!(root.get_elements_by_tag_name("SPAN").len(), 1);
+        assert_eq!(root.get_elements_by_class_name("tag").len(), 1);
+        assert!(root.get_elements_by_class_name("other").is_empty());
+    }
+}

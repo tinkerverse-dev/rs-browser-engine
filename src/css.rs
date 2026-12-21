@@ -148,9 +148,20 @@ impl CssParser {
             self.skip_ws_and_comments();
             if self.peek() == Some('{') {
                 self.consume_char();
+            } else {
+                // Skip malformed prelude up to next block boundary or EOF.
+                while let Some(c) = self.peek() {
+                    self.consume_char();
+                    if c == '{' || c == '}' {
+                        break;
+                    }
+                }
+                if self.eof() {
+                    break;
+                }
             }
             let declarations = self.parse_declarations();
-            if !selectors.is_empty() {
+            if !selectors.is_empty() && !declarations.is_empty() {
                 rules.push(Rule {
                     selectors,
                     declarations,
@@ -165,24 +176,26 @@ impl CssParser {
         loop {
             self.skip_ws_and_comments();
             let mut chain = Vec::new();
+            let mut invalid = false;
             while let Some(c) = self.peek() {
-                if c == ',' || c == '{' {
+                if c == ',' || c == '{' || c == '}' {
                     break;
                 }
-                let simple = self.parse_simple_selector();
-                if simple == SimpleSelector::default() {
-                    self.consume_char();
-                    break;
-                }
-                chain.push(simple);
-                while let Some(ws) = self.peek() {
-                    if !ws.is_whitespace() {
-                        break;
+                if let Some(simple) = self.parse_simple_selector() {
+                    chain.push(simple);
+                } else {
+                    invalid = true;
+                    while let Some(skip) = self.peek() {
+                        if skip == ',' || skip == '{' || skip == '}' {
+                            break;
+                        }
+                        self.consume_char();
                     }
-                    self.pos += 1;
+                    break;
                 }
+                self.skip_ws_and_comments();
             }
-            if !chain.is_empty() {
+            if !invalid && !chain.is_empty() {
                 selectors.push(Selector { parts: chain });
             }
             match self.peek() {
@@ -196,28 +209,41 @@ impl CssParser {
         selectors
     }
 
-    fn parse_simple_selector(&mut self) -> SimpleSelector {
+    fn parse_simple_selector(&mut self) -> Option<SimpleSelector> {
         let mut sel = SimpleSelector::default();
+        let mut parsed_any = false;
         while let Some(c) = self.peek() {
             match c {
                 '#' => {
                     self.consume_char();
-                    sel.id = Some(self.parse_identifier());
+                    let id = self.parse_identifier();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    sel.id = Some(id);
+                    parsed_any = true;
                 }
                 '.' => {
                     self.consume_char();
-                    sel.classes.push(self.parse_identifier());
+                    let cls = self.parse_identifier();
+                    if cls.is_empty() {
+                        return None;
+                    }
+                    sel.classes.push(cls);
+                    parsed_any = true;
                 }
                 '*' => {
                     self.consume_char();
+                    parsed_any = true;
                 }
                 c if c.is_ascii_alphanumeric() || c == '-' || c == '_' => {
                     sel.tag_name = Some(self.parse_identifier().to_ascii_lowercase());
+                    parsed_any = true;
                 }
                 _ => break,
             }
         }
-        sel
+        parsed_any.then_some(sel)
     }
 
     fn parse_declarations(&mut self) -> Vec<Declaration> {
@@ -234,9 +260,12 @@ impl CssParser {
             }
             let prop = self.parse_identifier().to_ascii_lowercase();
             self.skip_ws_and_comments();
-            if self.peek() == Some(':') {
+            let has_colon = if self.peek() == Some(':') {
                 self.consume_char();
-            }
+                true
+            } else {
+                false
+            };
             let mut raw_val = String::new();
             while let Some(c) = self.peek() {
                 if c == ';' || c == '}' {
@@ -248,8 +277,9 @@ impl CssParser {
             if self.peek() == Some(';') {
                 self.consume_char();
             }
-            if !prop.is_empty() {
-                expand_shorthand(&prop, raw_val.trim(), &mut decls);
+            let trimmed = raw_val.trim();
+            if has_colon && !prop.is_empty() && !trimmed.is_empty() {
+                expand_shorthand(&prop, trimmed, &mut decls);
             }
         }
         decls
@@ -301,8 +331,9 @@ fn expand_shorthand(prop: &str, raw: &str, out: &mut Vec<Declaration>) {
         }
         "border" if !tokens.is_empty() => {
             for tok in tokens {
-                if tok.ends_with("px") || tok == "0" {
-                    let v = parse_single_value(tok);
+                let lower = tok.to_ascii_lowercase();
+                if lower.ends_with("px") || lower == "0" {
+                    let v = parse_single_value(&lower);
                     for side in ["top", "right", "bottom", "left"] {
                         out.push(Declaration {
                             name: format!("border-{side}-width"),
@@ -317,7 +348,7 @@ fn expand_shorthand(prop: &str, raw: &str, out: &mut Vec<Declaration>) {
                 } else {
                     out.push(Declaration {
                         name: "border-style".to_string(),
-                        value: Value::Keyword(tok.to_ascii_lowercase()),
+                        value: Value::Keyword(lower),
                     });
                 }
             }
@@ -343,15 +374,20 @@ pub fn parse_single_value(raw: &str) -> Value {
     if let Some(col) = parse_color(trimmed) {
         return Value::ColorValue(col);
     }
-    if let Some(num) = trimmed.strip_suffix("px") {
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(num) = lower.strip_suffix("px") {
         if let Ok(v) = num.trim().parse::<f32>() {
+            if v.is_finite() {
+                return Value::Length(v, Unit::Px);
+            }
+        }
+    }
+    if let Ok(v) = lower.parse::<f32>() {
+        if v.is_finite() {
             return Value::Length(v, Unit::Px);
         }
     }
-    if let Ok(v) = trimmed.parse::<f32>() {
-        return Value::Length(v, Unit::Px);
-    }
-    Value::Keyword(trimmed.to_ascii_lowercase())
+    Value::Keyword(lower)
 }
 
 pub fn parse_color(raw: &str) -> Option<Color> {
@@ -369,7 +405,33 @@ pub fn parse_color(raw: &str) -> Option<Color> {
             return Some(Color { r, g, b, a: 255 });
         }
     }
-    match raw.to_ascii_lowercase().as_str() {
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some(inner) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 3 {
+            let r = parts[0].parse::<u8>().ok()?;
+            let g = parts[1].parse::<u8>().ok()?;
+            let b = parts[2].parse::<u8>().ok()?;
+            return Some(Color { r, g, b, a: 255 });
+        }
+    }
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 4 {
+            let r = parts[0].parse::<u8>().ok()?;
+            let g = parts[1].parse::<u8>().ok()?;
+            let b = parts[2].parse::<u8>().ok()?;
+            let alpha_f = parts[3].parse::<f32>().ok()?;
+            if alpha_f.is_finite() {
+                let a = (alpha_f.clamp(0.0, 1.0) * 255.0).round() as u8;
+                return Some(Color { r, g, b, a });
+            }
+        }
+    }
+    match lower.as_str() {
         "black" => Some(Color {
             r: 0,
             g: 0,
@@ -432,5 +494,73 @@ pub fn parse_css(source: &str) -> Stylesheet {
     let mut parser = CssParser::new(source);
     Stylesheet {
         rules: parser.parse_rules(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_color, parse_css, Color, Unit, Value};
+
+    #[test]
+    fn parses_universal_compound_descendant_and_specificity_sorting() {
+        let sheet =
+            parse_css("/* reset */ * { margin: 0; } p, div#main.a.b span.c { color: #0f0; }");
+        assert_eq!(sheet.rules.len(), 2);
+        assert_eq!(sheet.rules[0].selectors[0].specificity(), (0, 0, 0));
+        // Higher specificity selector must be sorted first in a comma list.
+        assert_eq!(sheet.rules[1].selectors[0].specificity(), (1, 3, 2));
+        assert_eq!(sheet.rules[1].selectors[1].specificity(), (0, 0, 1));
+    }
+
+    #[test]
+    fn expands_margin_padding_and_border_shorthands() {
+        let sheet = parse_css(
+            "div { margin: 1px 2px 3px; padding: 4px 5px 6px 7px; border: 2PX solid #abc; }",
+        );
+        let decls = &sheet.rules[0].declarations;
+        let find = |k: &str| decls.iter().find(|d| d.name == k).map(|d| d.value.clone());
+        assert_eq!(find("margin-top"), Some(Value::Length(1.0, Unit::Px)));
+        assert_eq!(find("margin-right"), Some(Value::Length(2.0, Unit::Px)));
+        assert_eq!(find("margin-bottom"), Some(Value::Length(3.0, Unit::Px)));
+        assert_eq!(find("margin-left"), Some(Value::Length(2.0, Unit::Px)));
+        assert_eq!(find("padding-left"), Some(Value::Length(7.0, Unit::Px)));
+        assert_eq!(find("border-top-width"), Some(Value::Length(2.0, Unit::Px)));
+        assert_eq!(
+            find("border-color"),
+            Some(Value::ColorValue(Color {
+                r: 0xaa,
+                g: 0xbb,
+                b: 0xcc,
+                a: 255
+            }))
+        );
+    }
+
+    #[test]
+    fn parses_rgb_rgba_and_recovers_from_invalid_rules() {
+        assert_eq!(
+            parse_color("rgb(10, 20, 30)"),
+            Some(Color {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 255
+            })
+        );
+        assert_eq!(
+            parse_color("rgba(255, 0, 128, 0.5)"),
+            Some(Color {
+                r: 255,
+                g: 0,
+                b: 128,
+                a: 128
+            })
+        );
+        assert!(parse_color("rgb(999, 0, 0)").is_none());
+
+        let messy = parse_css("@@@ { bad; } #ok { width: 50px; broken_no_colon; }");
+        assert_eq!(messy.rules.len(), 1);
+        assert_eq!(messy.rules[0].declarations.len(), 1);
+        assert_eq!(messy.rules[0].declarations[0].name, "width");
     }
 }

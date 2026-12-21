@@ -133,18 +133,35 @@ fn layout_box(layout_box: &mut LayoutBox<'_>, containing_block: Dimensions) {
             layout_box.dimensions.content.x = containing_block.content.x;
             layout_box.dimensions.content.y = containing_block.content.y;
             layout_box.dimensions.content.width = containing_block.content.width;
-            let text_len = style.node.text_content().trim().len() as f32;
-            layout_box.dimensions.content.height = if text_len > 0.0 { 16.0 } else { 0.0 };
+            if layout_box.children.is_empty() {
+                let text_len = style.node.text_content().trim().len() as f32;
+                layout_box.dimensions.content.height = if text_len > 0.0 { 16.0 } else { 0.0 };
+            } else {
+                let mut y = containing_block.content.y;
+                let mut total_h = 0.0;
+                for child in &mut layout_box.children {
+                    let mut child_cb = containing_block;
+                    child_cb.content.y = y;
+                    child_cb.content.height = 0.0;
+                    self::layout_box(child, child_cb);
+                    let h = child.dimensions.margin_box().height;
+                    y += h;
+                    total_h += h;
+                }
+                layout_box.dimensions.content.height = total_h;
+            }
         }
         BoxType::AnonymousBlock => {
             layout_box.dimensions.content.x = containing_block.content.x;
-            layout_box.dimensions.content.y = containing_block.content.y;
+            layout_box.dimensions.content.y =
+                containing_block.content.y + containing_block.content.height;
             layout_box.dimensions.content.width = containing_block.content.width;
-            let mut y = containing_block.content.y;
+            let mut y = layout_box.dimensions.content.y;
             let mut total_h = 0.0;
             for child in &mut layout_box.children {
                 let mut child_cb = containing_block;
                 child_cb.content.y = y;
+                child_cb.content.height = 0.0;
                 self::layout_box(child, child_cb);
                 let h = child.dimensions.margin_box().height;
                 y += h;
@@ -152,6 +169,16 @@ fn layout_box(layout_box: &mut LayoutBox<'_>, containing_block: Dimensions) {
             }
             layout_box.dimensions.content.height = total_h;
         }
+    }
+}
+
+fn collapse_vertical_margins(prev_bottom: f32, next_top: f32) -> f32 {
+    if prev_bottom >= 0.0 && next_top >= 0.0 {
+        prev_bottom.min(next_top)
+    } else if prev_bottom < 0.0 && next_top < 0.0 {
+        prev_bottom.max(next_top)
+    } else {
+        0.0
     }
 }
 
@@ -244,7 +271,6 @@ fn layout_block(b: &mut LayoutBox<'_>, containing_block: Dimensions) {
         + d.border.top
         + d.padding.top;
 
-    // Layout children with vertical margin collapsing between adjacent sibling blocks.
     let mut prev_bottom_margin: Option<f32> = None;
     let mut cursor_y = 0.0f32;
     let content_x = d.content.x;
@@ -258,7 +284,7 @@ fn layout_block(b: &mut LayoutBox<'_>, containing_block: Dimensions) {
             .unwrap_or(0.0);
 
         let collapse_overlap = match prev_bottom_margin {
-            Some(prev_b) => prev_b.min(child_top_margin),
+            Some(prev_b) => collapse_vertical_margins(prev_b, child_top_margin),
             None => 0.0,
         };
         cursor_y -= collapse_overlap;
@@ -287,4 +313,104 @@ fn layout_block(b: &mut LayoutBox<'_>, containing_block: Dimensions) {
         Some(v) if *v != auto => v.to_px(),
         _ => cursor_y,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{layout_tree, BoxType, Dimensions, EdgeSizes, Rect};
+    use crate::css::parse_css;
+    use crate::html::parse_html;
+    use crate::style::style_tree;
+
+    fn viewport(w: f32, h: f32) -> Dimensions {
+        Dimensions {
+            content: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: w,
+                height: h,
+            },
+            ..Dimensions::default()
+        }
+    }
+
+    #[test]
+    fn box_model_expansion_computes_padding_border_and_margin_boxes() {
+        let d = Dimensions {
+            content: Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 50.0,
+            },
+            padding: EdgeSizes {
+                left: 4.0,
+                right: 4.0,
+                top: 2.0,
+                bottom: 2.0,
+            },
+            border: EdgeSizes {
+                left: 1.0,
+                right: 1.0,
+                top: 1.0,
+                bottom: 1.0,
+            },
+            margin: EdgeSizes {
+                left: 5.0,
+                right: 5.0,
+                top: 3.0,
+                bottom: 3.0,
+            },
+        };
+        assert_eq!(d.padding_box().width, 108.0);
+        assert_eq!(d.border_box().width, 110.0);
+        assert_eq!(d.margin_box().width, 120.0);
+        assert_eq!(d.margin_box().x, 0.0);
+    }
+
+    #[test]
+    fn groups_adjacent_inlines_in_anonymous_block_and_omits_display_none() {
+        let dom = parse_html(
+            r#"<div id="root"><span>one</span><span>two</span><div class="off">hidden</div><p>blk</p></div>"#,
+        );
+        let sheet = parse_css(".off { display: none; } #root { padding: 10px; }");
+        let styled = style_tree(&dom, &sheet);
+        let layout = layout_tree(&styled, viewport(200.0, 200.0)).unwrap();
+
+        assert_eq!(layout.children.len(), 2);
+        assert!(matches!(
+            layout.children[0].box_type,
+            BoxType::AnonymousBlock
+        ));
+        assert_eq!(layout.children[0].children.len(), 2);
+        // Inline <span> propagates container x=10, y=10 down to its nested Text box.
+        let first_span = &layout.children[0].children[0];
+        let text_in_span = &first_span.children[0].children[0];
+        assert!((text_in_span.dimensions.content.x - 10.0).abs() < 0.01);
+        assert!((text_in_span.dimensions.content.y - 10.0).abs() < 0.01);
+        assert!(matches!(layout.children[1].box_type, BoxType::BlockNode(_)));
+    }
+
+    #[test]
+    fn handles_zero_width_viewport_and_root_display_none() {
+        let dom = parse_html(r#"<div id="only"><span>hi</span></div>"#);
+        let sheet = parse_css("#only { padding: 8px; }");
+        let styled = style_tree(&dom, &sheet);
+        let layout = layout_tree(&styled, viewport(0.0, 0.0)).unwrap();
+        assert_eq!(layout.dimensions.content.width, 0.0);
+
+        let hidden_sheet = parse_css("#only { display: none; }");
+        let hidden = style_tree(&dom, &hidden_sheet);
+        assert!(layout_tree(&hidden, viewport(100.0, 100.0)).is_none());
+    }
+
+    #[test]
+    fn stacks_anonymous_block_below_preceding_block_child() {
+        let dom = parse_html(r#"<div id="wrap"><div id="top"></div><span>below</span></div>"#);
+        let sheet = parse_css("#wrap { width: 200px; } #top { height: 30px; }");
+        let styled = style_tree(&dom, &sheet);
+        let layout = layout_tree(&styled, viewport(200.0, 200.0)).unwrap();
+        let anon = &layout.children[1];
+        assert!((anon.dimensions.content.y - 30.0).abs() < 0.01);
+    }
 }

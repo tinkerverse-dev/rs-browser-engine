@@ -84,3 +84,24 @@ fn software_rasterizer_produces_valid_ppm_and_ascii() {
     let ascii = canvas.to_ascii(4, 4);
     assert!(!ascii.trim().is_empty());
 }
+
+#[test]
+fn universal_selector_rgba_borders_and_malformed_markup_render_safely() {
+    let canvas = render(
+        r#"<!DOCTYPE html><!-- banner --><div id="card"><span>OK &#x21;</div>"#,
+        r#"
+        * { padding: 4px; }
+        #card { width: 100px; height: 40px; border: 2px solid #000; background-color: rgba(0, 0, 255, 0.5); color: #fff; }
+        "#,
+        120,
+        60,
+    );
+    // Top-left pixel is the 2px black border.
+    assert_eq!(
+        (canvas.pixels[0].r, canvas.pixels[0].g, canvas.pixels[0].b),
+        (0, 0, 0)
+    );
+    // Interior pixel blends 50% blue over white -> high blue, mid red/green.
+    let inside = canvas.pixels[3 * 120 + 3];
+    assert!(inside.b > inside.r && inside.r > 100);
+}

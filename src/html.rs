@@ -24,6 +24,11 @@ pub fn decode_entities(input: &str) -> String {
                         "quot" => Some('"'),
                         "apos" | "#39" => Some('\''),
                         "nbsp" => Some(' '),
+                        s if s.starts_with("#x") || s.starts_with("#X") => {
+                            u32::from_str_radix(&s[2..], 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                        }
                         s if s.starts_with('#') => {
                             s[1..].parse::<u32>().ok().and_then(char::from_u32)
                         }
@@ -91,15 +96,33 @@ impl HtmlParser {
         self.consume_while(char::is_whitespace);
     }
 
-    fn parse_nodes(&mut self, closing_tag: Option<&str>) -> Vec<Node> {
+    fn peek_closing_tag_name(&self) -> Option<String> {
+        if !self.starts_with("</") {
+            return None;
+        }
+        let mut idx = self.pos + 2;
+        let mut name = String::new();
+        while let Some(&c) = self.input.get(idx) {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                name.push(c.to_ascii_lowercase());
+                idx += 1;
+            } else {
+                break;
+            }
+        }
+        if name.is_empty() {
+            return None;
+        }
+        match self.input.get(idx) {
+            None | Some('>') => Some(name),
+            Some(c) if c.is_whitespace() => Some(name),
+            _ => None,
+        }
+    }
+
+    fn parse_nodes(&mut self, open_tags: &mut Vec<String>) -> Vec<Node> {
         let mut nodes = Vec::new();
         while !self.eof() {
-            if let Some(tag) = closing_tag {
-                let end_marker = format!("</{tag}");
-                if self.starts_with_ascii_ci(&end_marker) {
-                    break;
-                }
-            }
             if self.starts_with("<!--") {
                 self.skip_comment();
                 continue;
@@ -110,12 +133,19 @@ impl HtmlParser {
                 continue;
             }
             if self.starts_with("</") {
+                if let Some(close_name) = self.peek_closing_tag_name() {
+                    if open_tags.iter().any(|t| t == &close_name) {
+                        // Break without consuming so the matching open ancestor closes itself.
+                        break;
+                    }
+                }
+                // Stray unmatched closing tag: discard and continue parsing siblings.
                 self.consume_while(|c| c != '>');
                 self.consume_char();
-                break;
+                continue;
             }
             if self.peek() == Some('<') {
-                if let Some(el) = self.parse_element() {
+                if let Some(el) = self.parse_element(open_tags) {
                     nodes.push(el);
                 }
             } else {
@@ -129,17 +159,6 @@ impl HtmlParser {
         nodes
     }
 
-    fn starts_with_ascii_ci(&self, pat: &str) -> bool {
-        let p: Vec<char> = pat.chars().collect();
-        let Some(slice) = self.input.get(self.pos..self.pos + p.len()) else {
-            return false;
-        };
-        slice
-            .iter()
-            .zip(p.iter())
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
-    }
-
     fn skip_comment(&mut self) {
         self.pos += 4;
         while !self.eof() && !self.starts_with("-->") {
@@ -150,7 +169,7 @@ impl HtmlParser {
         }
     }
 
-    fn parse_element(&mut self) -> Option<Node> {
+    fn parse_element(&mut self, open_tags: &mut Vec<String>) -> Option<Node> {
         if self.consume_char() != Some('<') {
             return None;
         }
@@ -176,8 +195,11 @@ impl HtmlParser {
             return Some(Node::elem(tag_name, attrs, Vec::new()));
         }
 
-        let children = self.parse_nodes(Some(&tag_name));
-        if self.starts_with("</") {
+        open_tags.push(tag_name.clone());
+        let children = self.parse_nodes(open_tags);
+        open_tags.pop();
+
+        if self.peek_closing_tag_name().as_deref() == Some(tag_name.as_str()) {
             self.consume_while(|c| c != '>');
             self.consume_char();
         }
@@ -229,10 +251,77 @@ impl HtmlParser {
 
 pub fn parse_html(source: &str) -> Node {
     let mut parser = HtmlParser::new(source);
-    let mut nodes = parser.parse_nodes(None);
+    let mut open_tags = Vec::new();
+    let mut nodes = parser.parse_nodes(&mut open_tags);
     if nodes.len() == 1 {
         nodes.remove(0)
     } else {
         Node::elem("html", BTreeMap::new(), nodes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_entities, parse_html};
+    use crate::dom::NodeType;
+
+    #[test]
+    fn decodes_named_decimal_hex_and_preserves_unknown_entities() {
+        assert_eq!(
+            decode_entities("&lt;&gt;&amp;&quot;&apos;&#39;&nbsp;&#65;&#x42;&#X43;"),
+            "<>&\"'' ABC"
+        );
+        assert_eq!(decode_entities("&unknown; &amp"), "&unknown; &amp");
+    }
+
+    #[test]
+    fn handles_comments_doctype_void_tags_and_attribute_variants() {
+        let doc = parse_html(
+            r#"<!DOCTYPE html><!-- ignore me --><div id='a' data-k=bare disabled><br><img src="a&amp;b.png"/>ok</div>"#,
+        );
+        let div = doc.get_element_by_id("a").unwrap();
+        let NodeType::Element(ref data) = div.node_type else {
+            panic!("expected element");
+        };
+        assert_eq!(
+            data.attributes.get("data-k").map(String::as_str),
+            Some("bare")
+        );
+        assert_eq!(
+            data.attributes.get("disabled").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(div.get_elements_by_tag_name("br").len(), 1);
+        let img = div.get_elements_by_tag_name("img")[0];
+        let NodeType::Element(ref img_data) = img.node_type else {
+            panic!("expected img");
+        };
+        assert_eq!(
+            img_data.attributes.get("src").map(String::as_str),
+            Some("a&b.png")
+        );
+        assert_eq!(div.text_content(), "ok");
+    }
+
+    #[test]
+    fn recovers_from_unclosed_mismatched_and_prefix_similar_tags() {
+        // Unclosed <span> inside <div> must let <div> close cleanly and keep sibling <p>.
+        let doc = parse_html("<div><span>inner</div><p>after</p>");
+        assert_eq!(doc.get_elements_by_tag_name("div").len(), 1);
+        assert_eq!(
+            doc.get_elements_by_tag_name("span")[0].text_content(),
+            "inner"
+        );
+        assert_eq!(doc.get_elements_by_tag_name("p")[0].text_content(), "after");
+
+        // Stray </pre> inside <p> must NOT prematurely close <p>.
+        let p_doc = parse_html("<p>one</pre>two</p>");
+        assert_eq!(p_doc.text_content(), "onetwo");
+
+        // Unclosed comment and empty document must terminate cleanly.
+        let unclosed = parse_html("<div><!-- unterminated");
+        assert_eq!(unclosed.get_elements_by_tag_name("div").len(), 1);
+        let empty = parse_html("   ");
+        assert!(empty.children.is_empty());
     }
 }
