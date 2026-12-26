@@ -1,5 +1,8 @@
 # rs-browser-engine
 
+[![CI](https://github.com/tinkerverse-dev/rs-browser-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/tinkerverse-dev/rs-browser-engine/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A self-contained toy web browser rendering engine written in pure Rust (`std` only, zero external crates). Inspired by Matt Brubeck's Robinson architecture, it implements the full rendering pipeline from HTML and CSS parsing through style cascade, block/inline box layout, display-list generation, and software rasterization to PPM (`P6`/`P3`) and ASCII art.
 
 ## Architecture
